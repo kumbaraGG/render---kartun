@@ -1,1 +1,46 @@
-
+name: r
+on: push
+permissions: {contents: write}
+jobs:
+  gen:
+    runs-on: ubuntu-latest
+    outputs: {m: "${{ steps.g.outputs.m }}"}
+    steps:
+      - id: g
+        run: |
+          python3 - <<'PY'
+          import json,os,math
+          inc=[]
+          for p,t in [('b2-mower',2969),('b2-eraser',2816)]:
+           s=math.ceil(t/10)
+           for i in range(10):
+            a=i*s; b=min(t-1,a+s-1)
+            inc.append({'project':p,'start':a,'end':b})
+          open(os.environ['GITHUB_OUTPUT'],'a').write('m='+json.dumps({'include':inc})+'\n')
+          PY
+  render:
+    needs: gen
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy: {fail-fast: false, matrix: "${{ fromJSON(needs.gen.outputs.m) }}"}
+    steps:
+      - run: |
+          curl -sL "https://muse.ai/files/1522632407608716/3393737310810236/mrw5xy3k4ln5gky388458hgl/render-payload.zip" -o p.zip && unzip -q p.zip
+          cd ${{ matrix.project }} && npm init -y >/dev/null; npm i playwright >/dev/null; npx playwright install --with-deps chromium
+          node render.mjs frames ${{ matrix.start }}-${{ matrix.end }}
+      - uses: actions/upload-artifact@v4
+        with: {name: "f-${{ matrix.project }}-${{ matrix.start }}", path: "${{ matrix.project }}/frames/"}
+  assemble:
+    needs: render
+    runs-on: ubuntu-latest
+    strategy: {matrix: {include: [{project: b2-mower, total: 2969}, {project: b2-eraser, total: 2816}]}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: {pattern: "f-${{ matrix.project }}-*", path: frames, merge-multiple: true}
+      - env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          test $(ls frames | wc -l) -eq ${{ matrix.total }}
+          ffmpeg -y -framerate 30 -i frames/f%04d.jpg -c:v libx264 -profile:v baseline -pix_fmt yuv420p -crf 17 -r 30 ${{ matrix.project }}-silent.mp4
+          gh release create output -t output -n x || true
+          gh release upload output ${{ matrix.project }}-silent.mp4 --clobber
